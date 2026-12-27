@@ -1,14 +1,18 @@
+function assetUrl(name){
+ return name==='bg'?'bg.jpg':name+'.png'
+}
 'use strict'
-const canvas=document.querySelector('canvas'), c=canvas.getContext('2d')
+const canvas=document.querySelector('canvas'), c=canvas.getContext('2d',{alpha:false})
 const gold='#ffcc34', cream='#fff5d9', rand=Math.random, sin=Math.sin
 const art={}
 async function load(name){
  const im=new Image()
- im.src=name+'.png'
+ im.src=assetUrl(name)
  await im.decode()
  art[name]=im
 }
 // The masks use the recording's 612 by 1020 coordinate system.
+let shadowPass=false
 function piece(name,x,y,path,even=false){
  const im=art[name], sheet=document.createElement('canvas')
  sheet.width=im.width;sheet.height=im.height
@@ -16,7 +20,14 @@ function piece(name,x,y,path,even=false){
  g.scale(2,2);g.translate(-x,-y)
  g.clip(new Path2D(path),even?'evenodd':'nonzero')
  g.drawImage(im,x,y,im.width/2,im.height/2)
- return (px,py)=>c.drawImage(sheet,x-px,y-py,im.width/2,im.height/2)
+ // Cache silhouettes instead of filtering each moving part every frame.
+ const silhouette=document.createElement('canvas')
+ silhouette.width=sheet.width;silhouette.height=sheet.height
+ const ctx=silhouette.getContext('2d')
+ ctx.drawImage(sheet,0,0)
+ ctx.globalCompositeOperation='source-in'
+ ctx.fillStyle='#00191b';ctx.fillRect(0,0,sheet.width,sheet.height)
+ return (px,py)=>c.drawImage(shadowPass?silhouette:sheet,x-px,y-py,im.width/2,im.height/2)
 }
 let body,front,back,light,closed,toast,ropes
 function prepare(){
@@ -38,7 +49,17 @@ function prepare(){
    let [r,v,b]=data.data.subarray(j,j+3)
    if(v>r+16 && v>b-15)data.data[j+3]=0
   }
-  g.putImageData(data,0,0);return s
+  g.putImageData(data,0,0)
+  const braid=document.createElement('canvas')
+  braid.width=108;braid.height=1100
+  const brush=braid.getContext('2d')
+  const head=i?156:144,repeat=i?88:82
+  brush.drawImage(s,0,0)
+  for(let y=head;y<550;y+=repeat){
+   brush.clearRect(0,2*y,108,2*repeat)
+   brush.drawImage(s,0,2*(head-repeat),108,2*repeat,0,2*y,108,2*repeat)
+  }
+  return braid
  })
 }
 function at(x,y,a,s,fn,sy=s){
@@ -77,18 +98,20 @@ function round(){
  state='wait';since=now;side=dual()?-1:0
  limit=dual()?Math.max(660,1700-(level-3)*250):850
  target=dual()?Math.floor(rand()*2):0
- ignition=now+1650+rand()*1750
+ ignition=now+900+rand()*900
 }
 function fail(msg){
  state='lost';reason=msg;since=now;streak=0
  sound(160,28,.68);sound(0,0,.55,true)
 }
 function act(key){
+ if(!playing||document.hidden)return
+ advance(performance.now())
  if(!audio && window.AudioContext)audio=new AudioContext()
  audio?.resume()
  if(key==='m'){muted=!muted;return}
  if(state==='ready'||state==='lost'){
-  if(state==='lost'){if(now-since<650)return;level=2;hits=0}
+  if(state==='lost'){if(now-since<300)return;level=2;hits=0}
   round();sound(390,670,.12);return
  }
  if(state==='won')return
@@ -113,12 +136,12 @@ window.onkeydown=e=>{
 canvas.onpointerdown=e=>{
  const b=canvas.getBoundingClientRect(),x=(e.clientX-b.left)*612/b.width,y=(e.clientY-b.top)*1020/b.height
  if(y>935&&dual()&&state!=='lost'){
-  const delta=x-(306+57*pose)
+  const delta=x-306
   act(Math.abs(delta)<55?'cut':delta<0?'left':'right');return
  }
  act(x>530&&y<100?'m':!dual()||Math.abs(x-306)<85?'cut':x<306?'left':'right')
 }
-document.onvisibilitychange=()=>{clock=0}
+document.onvisibilitychange=()=>{clock=performance.now()}
 const X=i=>dual()?200+212*i:301
 const topY=()=>dual()?282:234
 function ropeX(i,y,t){
@@ -128,9 +151,9 @@ function ropeX(i,y,t){
 function fuse(i,t,age){
  const cut=state==='won'&&i===target
  const start=cut?702:topY(),sheet=ropes[i]
- for(let j=0;j<774-start;j+=2){
-  let y=start+j,x=ropeX(i,y,t)
-  c.drawImage(sheet,0,2*(i?(j<156?j:68+(j-156)%88):(j<144?j:62+(j-144)%82)),108,4,x-27,y,54,2.5)
+ for(let j=0;j<774-start;j+=8){
+  let y=start+j,x=ropeX(i,y+4,t),h=Math.min(8,774-y)
+  c.drawImage(sheet,0,2*j,108,2*h,x-27,y,54,h+.5)
  }
  if(cut){
   at(ropeX(i,680,t)+(i?1:-1)*age*.27,675+age*age*.0008,age*.002,1,()=>{
@@ -141,7 +164,7 @@ function fuse(i,t,age){
 }
 function bomb(i,t,age,lx,ly){
  const s=dual()?.92:1,x=X(i),y=dual()?881:891
- const jump=state==='won'&&age>820?Math.max(0,sin((age-820)/180))*-44:0
+ const jump=state==='won'&&age>360?Math.max(0,sin((age-360)/150))*-44:0
  at(x,y+jump,dual()?(i?-1:1)*.19+.035*sin(3*t):.02*sin(t*3),s,()=>{
   body(301,891)
   for(const dx of [-38,42]){
@@ -158,23 +181,25 @@ function bomb(i,t,age,lx,ly){
 }
 function scissors(layer,age){
  const size=dual()?.79:1
- const shut=(state==='won'||state==='lost')?Math.min(1,age/65):0
+ const shut=(state==='won'||state==='lost')?Math.min(1,age/45):0
  const angle=dual()?-(pose+1)*Math.PI/2:0
  at(dual()?306+118*pose:230,dual()?672:662,angle,size,()=>{
   at(0,0,(layer?-1:1)*.365*shut,1,()=>{
    if(layer){
     front(230,662)
+    if(shadowPass)return
     c.fillStyle='#8ea8a9';c.fill(new Path2D('M5 9L104 45L12 13Z'))
    }
    else{
     back(230,662)
+    if(shadowPass)return
     // Polished blade continues behind the braided cord.
     const g=c.createLinearGradient(70,-56,76,-31)
     g.addColorStop(0,'#f3ffff');g.addColorStop(.55,'#91aeb4');g.addColorStop(.59,'#486e78')
     c.fillStyle=g;c.fill(new Path2D('M52 -44 Q74 -51 99 -56 L99 -30 L52 -12Z'))
    }
   })
-  if(layer){oval(0,0,14,13,'#90620d');oval(-1,-2,12,10,gold);at(0,0,-.42,1,()=>{c.fillStyle='#482909';c.fillRect(-11,-2,22,4)})}
+  if(layer&&!shadowPass){oval(0,0,14,13,'#90620d');oval(-1,-2,12,10,gold);at(0,0,-.42,1,()=>{c.fillStyle='#482909';c.fillRect(-11,-2,22,4)})}
  },dual()&&pose>0?-size:size)
 }
 function flame(x,y,t){
@@ -208,7 +233,7 @@ function hud(age){
  c.strokeStyle=cream;c.lineWidth=2.8;c.stroke(new Path2D(muted?'M4 -5L12 5M4 5L12 -5':'M4 -5Q9 0 4 5M8 -8Q16 0 8 8'))
  })
  if(dual()&&state!=='lost'){
-  const x=306+57*pose
+  const x=306
   oval(x,991,24,24,'#ade2db88');oval(x,991,20,20,'#143636');oval(x,991,15,15,cream)
   for(const sign of [-1,1])at(x+sign*111,991,0,1,()=>{
    c.strokeStyle=pose*sign>.9?'#fff4cd77':gold;c.lineWidth=9;c.lineCap='round'
@@ -227,25 +252,35 @@ function hud(age){
   label(state==='ready'?'Cut when the fuse sparks':'Tap to retry',306,177,26,gold)
  }
 }
-function frame(stamp){
- const dt=clock&&!document.hidden?stamp-clock:0
- clock=stamp;now+=dt
+// Inputs and animation share one clock, including taps between two frames.
+function advance(stamp){
+ if(clock&&!document.hidden)now+=Math.max(0,stamp-clock)
+ clock=Math.max(stamp,clock)
  if(state==='wait'&&now>=ignition){state='lit';sound(0,0,.3,true)}
  if(state==='lit'&&now>=ignition+limit)fail('BOOM!')
- if(state==='won'&&now-since>1460){
+ if(state==='won'&&now-since>860){
   if(hits===2){level++;hits=0}
   round()
  }
+}
+let playing=false
+function resize(){
+ const scale=Math.min(2,canvas.clientWidth*Math.min(devicePixelRatio,2)/612)
+ canvas.width=Math.round(612*scale)
+ canvas.height=Math.round(1020*scale)
+}
+function frame(){
+ advance(performance.now())
  const age=now-since,t=now/1000,lit=state==='lit',won=state==='won'
  const move=side<0?0:side*2-1
- pose+=(move-pose)*(1-Math.exp(-dt/43))
+ pose=move
  const fy=topY(),p=lit?(now-ignition)/limit:0
  const approach=state==='wait'?Math.max(0,1-(ignition-now)/290):lit?Math.max(0,1-p*3):0
  const dir=dual()?(target?1:-1):-1
  const bx=ropeX(target,fy,t)
  const lx=(dual()?304+sin(t*3)*16:465+sin(t*3)*12)*(1-approach)+(bx-dir*66)*approach
  const ly=won?390:335+sin(t*4)*14+(dual()?0:-54)+approach*12
- c.setTransform(2,0,0,2,0,0);c.drawImage(art.bg,0,0,612,1020)
+ c.setTransform(canvas.width/612,0,0,canvas.height/1020,0,0);c.drawImage(art.bg,0,0,612,1020)
  c.fillStyle='#064b5750';c.fillRect(0,0,612,1020)
  const count=dual()?2:1
  for(let i=0;i<count;i++){
@@ -258,11 +293,11 @@ function frame(stamp){
   const tilt=dual()?.77+.3*sin(t*4):0
   at(lx,ly,mirror*tilt*(1-approach),mirror,()=>{
    light(463,286)
-   if(state==='wait'&&ignition-now<1400&&c.globalAlpha===1)
+   if(state==='wait'&&ignition-now<700&&c.globalAlpha===1)
     at(-67,-61,-.77,1,()=>flame(0,0,t))
   },1)
  }
- c.save();c.globalAlpha=.18;c.filter='brightness(0) blur(3px)';c.translate(160,150);drawLighter();scissors(1,age);scissors(0,age);c.restore()
+ c.save();c.globalAlpha=.18;shadowPass=true;c.translate(160,150);drawLighter();scissors(1,age);scissors(0,age);shadowPass=false;c.restore()
  drawLighter()
 
  if(level>=4&&state==='wait')at(524,45+age*.105,.1*sin(t*6),1,()=>toast(520,261))
@@ -286,4 +321,7 @@ function frame(stamp){
  hud(age)
  requestAnimationFrame(frame)
 }
-Promise.all([...['bg','body','tools','light','closed','toast','red','blue'].map(load),document.fonts.load('24px Lilita')]).then(()=>{prepare();requestAnimationFrame(frame)})
+Promise.all([...['bg','body','tools','light','closed','toast','red','blue'].map(load),document.fonts.load('24px Lilita')]).then(()=>{prepare();resize()
+ window.addEventListener('resize',resize)
+ playing=true
+ requestAnimationFrame(frame)})
