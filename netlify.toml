@@ -1,0 +1,7 @@
+[build]
+  publish = "game"
+
+[[redirects]]
+  from = "/game/*"
+  to = "/:splat"
+  status = 301
